@@ -299,6 +299,22 @@ app.use(async (ctx, next) => {
 });
 ```
 
+## Inspect an APNs push response
+
+Use `template.pushUpdates(pushToken)` for headers only. To inspect a rejection
+reason or invalidation timestamp, use this method instead:
+
+```js
+const { headers, body } = await template.pushUpdatesWithResponse(pushToken);
+if (headers[':status'] !== 200) {
+  console.error(headers[':status'], body);
+}
+```
+
+The promise resolves for all HTTP statuses. The body is a UTF-8 string
+(empty on success). Transport errors, timeouts and incomplete responses
+reject the promise.
+
 ## Troubleshooting with the Console app
 
 If the pass file generates without errors but you can't open it on an iPhone, connect the iPhone to a Mac running macOS 10.14 or later and open the **Console** application. Select your device on the left, then watch for errors emitted while the system tries to add the pass.
