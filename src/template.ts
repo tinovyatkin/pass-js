@@ -279,9 +279,21 @@ export class Template extends PassBase {
     this.setCertificate(signerCertData, password);
   }
 
-  // Push an update notification to a device via Apple's APN service.
-  // See Apple docs: Updating a Pass.
+  /** Resolve as soon as APNs sends response headers. */
   async pushUpdates(pushToken: string): Promise<http2.IncomingHttpHeaders> {
+    const { headers } = await this.sendPush(pushToken, false);
+    return headers;
+  }
+
+  /** Return the complete APNs response, including the UTF-8 body on rejection. */
+  async pushUpdatesWithResponse(pushToken: string): Promise<{
+    headers: http2.IncomingHttpHeaders & http2.IncomingHttpStatusHeader;
+    body: string;
+  }> {
+    return this.sendPush(pushToken, true);
+  }
+
+  private async sendPush(pushToken: string, includeBody: boolean) {
     if (!this.apn || this.apn.destroyed) {
       await new Promise<void>((resolve, reject) => {
         if (!this.key)
@@ -313,24 +325,47 @@ export class Template extends PassBase {
       });
     }
 
-    return new Promise<http2.IncomingHttpHeaders>((resolve, reject) => {
-      if (!this.apn || this.apn.destroyed)
-        throw new Error('APN was destroyed before connecting');
-      const req = this.apn.request({
-        [HTTP2_HEADER_METHOD]: HTTP2_METHOD_POST,
-        [HTTP2_HEADER_PATH]: `/3/device/${encodeURIComponent(pushToken)}`,
-      });
+    type Headers = http2.IncomingHttpHeaders & http2.IncomingHttpStatusHeader;
+    return new Promise<{ headers: Headers; body: string }>(
+      (resolve, reject) => {
+        if (!this.apn || this.apn.destroyed)
+          throw new Error('APN was destroyed before connecting');
+        const req = this.apn.request({
+          [HTTP2_HEADER_METHOD]: HTTP2_METHOD_POST,
+          [HTTP2_HEADER_PATH]: `/3/device/${encodeURIComponent(pushToken)}`,
+        });
 
-      req.setTimeout(5000, () => {
-        req.close(NGHTTP2_CANCEL, () =>
-          reject(new Error(`http2: timeout connecting to api.push.apple.com`)),
-        );
-      });
+        req.setTimeout(5000, () => {
+          reject(new Error('http2: timeout connecting to api.push.apple.com'));
+          req.close(NGHTTP2_CANCEL);
+        });
 
-      req.once('error', reject);
-      req.once('response', resolve);
-      req.end('{}');
-    });
+        req.once('error', reject);
+        const incomplete = () =>
+          reject(
+            new Error('APNs closed the stream before the response completed'),
+          );
+        req.once('aborted', incomplete);
+        req.once('close', () => {
+          if (!req.readableEnded) incomplete();
+        });
+        req.once('response', headers => {
+          if (!includeBody) {
+            req.resume();
+            resolve({ headers, body: '' });
+            return;
+          }
+
+          const chunks: Buffer[] = [];
+          req.on('data', (chunk: Buffer) => chunks.push(chunk));
+          req.once('end', () => {
+            if (req.aborted || req.rstCode) return incomplete();
+            resolve({ headers, body: Buffer.concat(chunks).toString('utf8') });
+          });
+        });
+        req.end('{}');
+      },
+    );
   }
 
   createPass(fields: Partial<ApplePass> = {}): Pass {
